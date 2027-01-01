@@ -22,7 +22,7 @@ from rich.panel import Panel
 from rich.rule import Rule
 from rich.table import Table
 
-from . import engine
+from . import engine, gpu
 from .config import CONFIG, LOGS
 from .engine import Engine, models_used, ollama_up
 from .stats import Sampler
@@ -167,11 +167,14 @@ def toolbar(eng, sampler):
                          + "  ram " + meter(f"{used:.0f}/{total:.0f}G", used / total * 100, 80, 92))
             g = s.get("gpu")
             if g:
-                vram = f"{g['used'] / 1024:.1f}/{g['total'] / 1024:.0f}G"
-                parts.append("gpu " + meter(f"{g['util']}%", g["util"], 70, 95)
-                             + "  vram " + meter(vram, g["used"] / g["total"] * 100, 85, 95)
-                             + ("  " + meter(f"{g['temp']:.0f}°C", g["temp"], 75, 83) if g.get("temp") is not None else "")
-                             + f"  <tb.dim>→</tb.dim> {route_label(sampler, eng.when_busy)}")
+                if g.get("unified"):
+                    line = f"gpu ?  shared RAM {g['free'] / 1024:.1f}G available (est.)"
+                else:
+                    vram = f"{g['used'] / 1024:.1f}/{g['total'] / 1024:.0f}G"
+                    line = ("gpu " + meter(f"{g['util']}%", g["util"], 70, 95)
+                            + "  vram " + meter(vram, g["used"] / g["total"] * 100, 85, 95)
+                            + ("  " + meter(f"{g['temp']:.0f}°C", g["temp"], 75, 83) if g.get("temp") is not None else ""))
+                parts.append(line + f"  <tb.dim>→</tb.dim> {route_label(sampler, eng.when_busy)}")
         return HTML(" " + "  <tb.dim>│</tb.dim>  ".join(parts) + " ")
     return render
 
@@ -214,9 +217,13 @@ def show_stats(sampler, when_busy="light"):
     if g:
         extra = "".join(f"  {v:.0f}{unit}" for v, unit in ((g.get("temp"), "°C"), (g.get("power"), " W")) if v is not None)
         untested = "" if g.get("tested", True) else f"  [#e5c07b]({g['vendor']} backend, untested)[/]"
-        t.add_row("[dim]gpu[/]", f"{g['name']}  {g['util']}%{extra}{untested}")
         nxt = route_label(sampler, when_busy)
-        t.add_row("[dim]vram[/]", f"{g['used'] / 1024:.1f} / {g['total'] / 1024:.1f} GB  [dim](next turn → {nxt})[/]")
+        if g.get("unified"):
+            t.add_row("[dim]gpu[/]", f"{g['name']}{untested}")
+            t.add_row("[dim]memory[/]", f"{gpu.unified_summary(g)}  [dim](next turn → {nxt})[/]")
+        else:
+            t.add_row("[dim]gpu[/]", f"{g['name']}  {g['util']}%{extra}{untested}")
+            t.add_row("[dim]vram[/]", f"{g['used'] / 1024:.1f} / {g['total'] / 1024:.1f} GB  [dim](next turn → {nxt})[/]")
     for m in s.get("models") or []:
         on_gpu = m.get("size_vram", 0) / max(m.get("size", 1), 1) * 100
         t.add_row("[dim]loaded[/]", f"{short(m['name'])}  {m.get('size', 0) / 2**30:.1f} GB  [dim]{on_gpu:.0f}% on GPU[/]")

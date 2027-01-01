@@ -99,7 +99,10 @@ def main():
     ap.add_argument("--label", default="")
     args = ap.parse_args()
     g = gpu.probe()
-    print(f"{g['name'] if g else 'unknown GPU'}: {g['used'] if g else '?'} MiB in use before starting\n")
+    if g and g.get("unified"):
+        print(f"{g['name']}: {gpu.unified_summary(g)} before starting\n")
+    else:
+        print(f"{g['name'] if g else 'unknown GPU'}: {g['used'] if g else '?'} MiB in use before starting\n")
     rows = []
     for model in args.models:
         for ctx in args.ctx:

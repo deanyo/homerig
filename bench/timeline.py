@@ -61,14 +61,18 @@ def record():
                 code, h = request("/health", timeout=3)
                 h = h if code == 200 else {}
                 row = {"t": round(time.time() - t0, 1), "gpu": g.get("name"), "used": g.get("used"), "total": g.get("total"),
-                       "util": g.get("util"), "ours": ours_mib(), "state": h.get("state"), "games": h.get("games")}
+                       "util": g.get("util"), "ours": ours_mib(), "state": h.get("state"), "games": h.get("games"),
+                       **({"unified": True, "shared_available_mib": g["free"]} if g.get("unified") else {})}
                 for e in events[written:]:
                     f.write(json.dumps({"task": True, **e, "t": round(e["t"] - t0, 1), "end": round(e["end"] - t0, 1)}) + "\n")
                 written = len(events)
                 f.write(json.dumps(row) + "\n")
                 f.flush()
-                print(f"\r  {row['t']:>6.0f}s  {row['state'] or '?':<8} VRAM {row['used']} MiB (homerig {row['ours']})  "
-                      f"load {row['util']}%  {', '.join(row['games'] or [])[:30]:<30}", end="", flush=True)
+                reading = (gpu.unified_summary(g) if g.get("unified") else
+                           (f"VRAM {row['used']} MiB (homerig {row['ours']})  load {row['util']}%" if row["used"] is not None
+                            else "GPU readings unavailable"))
+                print(f"\r  {row['t']:>6.0f}s  {row['state'] or '?':<8} {reading}  "
+                      f"{', '.join(row['games'] or [])[:30]:<30}", end="", flush=True)
                 time.sleep(1)
     except KeyboardInterrupt:
         stop.set()
@@ -83,6 +87,9 @@ def draw(path):
     rows = [json.loads(x) for x in Path(path).read_text(encoding="utf-8").splitlines()]
     samples = [r for r in rows if not r.get("task") and r.get("used") is not None]
     tasks = [r for r in rows if r.get("task")]
+    if not samples:
+        print("No measured GPU memory usage in these samples; cannot draw a VRAM chart.")
+        return
     W, H, L, R, T, B = 1200, 520, 70, 30, 60, 90
     span = samples[-1]["t"] or 1
     total = max(r["total"] for r in samples)

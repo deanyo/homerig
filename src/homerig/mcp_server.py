@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from . import __version__
+from . import __version__, gpu
 from .config import CONFIG
 from .files import FileError, Folder, estimate_tokens
 
@@ -210,8 +210,11 @@ def gpu_status():
 def describe(health):
     """One paragraph on what the GPU machine is doing, shared with `homerig status`."""
     g = health.get("gpu")
-    gpu_line = (f"{g['name']}: {g['free'] / 1024:.1f} of {g['total'] / 1024:.0f} GB free, {g['util']}% load" if g
-                else "GPU readings unavailable")
+    if g and g.get("unified"):
+        gpu_line = f"{g['name']}: {gpu.unified_summary(g)}"
+    else:
+        gpu_line = (f"{g['name']}: {g['free'] / 1024:.1f} of {g['total'] / 1024:.0f} GB free, {g['util']}% load" if g
+                    else "GPU readings unavailable")
     route = (f"local_task would use {health['route'].split('/')[-1]}" if health.get("route")
              else f"local_task would be refused: {(health.get('reason') or '').rstrip('.')}")
     state = health.get("state", "?") + (f" ({', '.join(health['games'])})" if health.get("games") else "")
