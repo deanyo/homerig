@@ -35,9 +35,9 @@ VRAM_MIB = {"14b": 11200, "8b": 7400, "4b": 4500, "1.7b": 2600}
 THINKER_MIN_RAM_GB = 30  # MoE thinkers spill experts into system RAM
 
 
-def hardware():
-    """Total GPU memory (GB, 0 without a supported GPU) and system RAM (GB)."""
-    g = gpu.probe()
+def hardware(g=None):
+    """GPU budget (GB, 0 without a supported GPU) and total system RAM (GB)."""
+    g = gpu.probe() if g is None else g
     return (g["total"] / 1024 if g else 0.0), psutil.virtual_memory().total / 2**30
 
 
@@ -64,10 +64,14 @@ def pull(model):
 
 
 def setup(preset, yes=False, pull_models=True):
-    vram, ram = hardware()
+    g = gpu.probe()
+    vram, ram = hardware(g or {})
     picks = choose(preset, vram, ram)
     models = [picks[t]["model"] for t in ("orchestrator", "orchestrator_light", "thinker") if picks[t]["model"]]
-    print(f"Hardware: {vram:.0f} GB VRAM, {ram:.0f} GB RAM → preset '{preset}':")
+    if g and g.get("unified"):
+        print(f"Hardware: {vram:.1f} GB recommended Metal budget, {ram:.0f} GB total unified RAM → preset '{preset}':")
+    else:
+        print(f"Hardware: {vram:.0f} GB VRAM, {ram:.0f} GB RAM → preset '{preset}':")
     for tier in ("orchestrator", "orchestrator_light", "thinker"):
         print(f"  {tier:<19} {picks[tier]['model'] or '(none: not enough VRAM/RAM)'}")
     if not yes and input("Write this to your config and pull the models? [Y/n] ").strip().lower() not in ("", "y", "yes"):
@@ -124,8 +128,13 @@ def checks():
             yield ("ok" if have else "fail"), f"gateway {tier}", model + ("" if have else f" missing: ollama pull {model}")
 
     g = gpu.probe()
-    if g is None:
+    if g is None and gpu.is_apple_silicon():
+        yield "warn", "gpu", "Apple Silicon memory readings unavailable; normal model routing waits for headroom estimates"
+    elif g is None:
         yield "warn", "gpu", "no supported GPU tool found: GPU checks off, local models always used (docs/hardware.md)"
+    elif g.get("unified"):
+        yield "warn", "gpu", (f"{g['name']}, {gpu.unified_summary(g)}; Apple backend untested end-to-end. "
+                              "Configure game process names as usual: docs/hardware.md")
     elif not g["tested"]:
         yield "warn", "gpu", (f"{g['name']}, {g['free'] / 1024:.1f} GB free, via the {g['vendor']} backend, which hasn't "
                               "been tested yet. Please report how it goes: docs/hardware.md")
@@ -154,7 +163,10 @@ def remote_checks(url):
         yield "fail", "gpu machine", f"{url} rejected the token: run the `homerig connect` line from `homerig share` again"
     elif status == 200:
         g = health.get("gpu")
-        detail = f"{g['name']}, {g['free'] / 1024:.1f} GB free" if g else "GPU readings unavailable"
+        if g and g.get("unified"):
+            detail = f"{g['name']}, {gpu.unified_summary(g)}"
+        else:
+            detail = f"{g['name']}, {g['free'] / 1024:.1f} GB free" if g else "GPU readings unavailable"
         yield "ok", "gpu machine", f"{url}: {detail}"
     else:
         yield "fail", "gpu machine", f"{url} replied {status}"

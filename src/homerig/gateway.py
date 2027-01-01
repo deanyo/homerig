@@ -106,16 +106,22 @@ def plan(requested, g, verdict=None):
     verdict = verdict or arbiter.assess(g)
     if verdict["yield"]:
         return None, f"{verdict['reason']}. Do this task yourself."
-    busy = verdict["busy"] or (g is not None and g["util"] >= CONFIG["gpu"]["busy_util_pct"])
+    if g and g.get("unified") and (g["free"] is None or g["total"] is None):
+        return None, "Apple Silicon shared RAM availability is unknown. Do this task yourself."
+    busy = verdict["busy"] or (g is not None and g["util"] is not None and g["util"] >= CONFIG["gpu"]["busy_util_pct"])
     keep = CONFIG["gpu"]["keep_alive_busy"] if busy else CONFIG["gpu"]["keep_alive"]
-    free = f"{g['free'] / 1024:.1f} GB VRAM free" if g else "no GPU readings"
+    free = gpu.free_text(g) if g else "no GPU readings"
     tiers = [t for t in TIERS if requested in ALIASES or requested == tier_model(t)]
     if not tiers:  # a model outside homerig's tiers: check its size, since we don't know its settings
         if verdict["busy"]:
             return None, f"{verdict['reason']}. Ask for model \"homerig\", or do this task yourself."
         need = model_mib(requested)
-        room = g["free"] + sum(g["ours"].values()) if g else None
-        if room is not None and need and not g["ours"].get(requested) and room < need + CONFIG["gpu"]["headroom_mib"]:
+        room = gpu.swap_room(g) if g else None
+        resident = g["ours"].get(requested) if g else None
+        headroom = CONFIG["gpu"]["headroom_mib"]
+        if g and g.get("unified") and resident and (g["free"] < headroom or resident + headroom > g["total"]):
+            return None, f"{requested} lacks unified-memory headroom ({free}). Do this task yourself."
+        if room is not None and need and not resident and room < need + headroom:
             return None, f"{requested} needs about {need / 1024:.1f} GB and the GPU has {free}. Do this task yourself."
         return requested, keep
     when_busy = CONFIG["gpu"].get("when_busy", "light")

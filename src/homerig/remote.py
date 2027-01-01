@@ -15,7 +15,7 @@ from pathlib import Path
 
 import psutil
 
-from . import config
+from . import config, gpu
 
 PORT = config.CONFIG["gateway"]["port"]
 FIREWALL_RULE = "homerig gateway (Tailscale)"
@@ -245,7 +245,10 @@ def connect(url=None, tok=None):
         print(f"Unexpected reply from {target}: {status} {health}")
         return 1
     g = health.get("gpu")
-    print(f"Connected to {target}: " + (f"{g['name']}, {g['free'] / 1024:.1f} GB free." if g else "GPU readings unavailable."))
+    if g and g.get("unified"):
+        print(f"Connected to {target}: {g['name']}, {gpu.unified_summary(g)}.")
+    else:
+        print(f"Connected to {target}: " + (f"{g['name']}, {g['free'] / 1024:.1f} GB free." if g else "GPU readings unavailable."))
     print()
     register_with_claude()
     print()
@@ -308,8 +311,11 @@ def status():
     print(headline(health))
     print(f"  machine   {where()}, homerig {health.get('version', '?')}")
     g = health.get("gpu")
-    print("  gpu       " + (f"{g['name']}, {g['free'] / 1024:.1f} of {g['total'] / 1024:.0f} GB free, {g['util']}% load"
-                            if g else "no readings (games are still spotted by process)"))
+    if g and g.get("unified"):
+        print(f"  gpu       {g['name']}, {gpu.unified_summary(g)}")
+    else:
+        print("  gpu       " + (f"{g['name']}, {g['free'] / 1024:.1f} of {g['total'] / 1024:.0f} GB free, {g['util']}% load"
+                                if g else "no readings (games are still spotted by process)"))
     print(f"  policy    {health.get('policy', '?')}: {POLICIES.get(health.get('policy'), '')}")
     code, s = request("/stats", timeout=8)
     if code == 200 and s.get("requests"):

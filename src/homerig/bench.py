@@ -315,8 +315,10 @@ class Sampler:
     def summary(self):
         if not self.samples:
             return {}
-        return {"vram_peak_mib": max(u for u, _ in self.samples),
-                "gpu_util_mean": round(statistics.mean(x for _, x in self.samples))}
+        used = [u for u, _ in self.samples if u is not None]
+        util = [x for _, x in self.samples if x is not None]
+        return {**({"vram_peak_mib": max(used)} if used else {}),
+                **({"gpu_util_mean": round(statistics.mean(util))} if util else {})}
 
 
 # --- running -------------------------------------------------------------------------
@@ -350,7 +352,8 @@ def machine():
     code, h = request("/health", timeout=8)
     g = (h or {}).get("gpu") if code == 200 else None
     return {"homerig": __version__, "when": time.strftime("%Y-%m-%dT%H:%M:%S"), "os": platform.platform(),
-            "gpu": g and g.get("name"), "vram_mib": g and g.get("total"), "policy": code == 200 and h.get("policy"),
+            "gpu": g and g.get("name"), "vram_mib": g and (None if g.get("unified") else g.get("total")),
+            **({"metal_budget_mib": g["total"]} if g and g.get("unified") else {}), "policy": code == 200 and h.get("policy"),
             "state_at_start": code == 200 and h.get("state"), "route": code == 200 and h.get("route"),
             "main_model": CONFIG["orchestrator"]["model"], "light_model": CONFIG["orchestrator_light"]["model"],
             "remote": bool((CONFIG.get("remote") or {}).get("url"))}

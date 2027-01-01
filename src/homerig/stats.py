@@ -42,7 +42,4 @@ class Sampler:
     def gpu_state(self):
         """Same shape as engine.gpu_state(), from the latest sample."""
         g = self.snap.get("gpu")
-        if not g:
-            return None
-        return {"free": g["free"], "util": g["util"],
-                "ours": {m["name"]: m.get("size_vram", 0) // 2**20 for m in self.snap.get("models", [])}}
+        return gpu.routing_state(g, {m["name"]: m.get("size_vram", 0) // 2**20 for m in self.snap.get("models", [])})

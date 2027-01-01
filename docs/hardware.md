@@ -42,10 +42,35 @@ Local models are good at summaries, drafts, explanations and routine questions. 
 | AMD on Linux (ROCm) | Yes, on [cards Ollama supports](https://docs.ollama.com/gpu) | `rocm-smi` backend | Written but untested. Testers wanted |
 | AMD on Windows | Yes, on cards Ollama supports | None yet | GPU readings help wanted |
 | Intel Arc | Through Ollama's Vulkan support | None yet | Help wanted |
-| Apple Silicon | Yes (Metal, unified memory) | None yet | Help wanted. The busy-GPU switching matters less on a Mac, but memory readings would let `setup` pick bigger models |
+| Apple Silicon | Yes (Metal, unified memory) | Metal recommended working-set budget and estimated available shared RAM | M4 probe calibrated; real Ollama/game end-to-end testing still wanted |
 | No GPU | Yes, on the CPU | Not needed | Works, slowly |
 
-Without GPU readings, homerig skips the busy-GPU checks and always uses the main model. Everything else works the same.
+Without GPU readings, homerig skips the utilisation and memory-fit checks. Game-process detection and manual pause still apply.
+
+### Apple Silicon
+
+On macOS with native arm64 Python, the Apple backend uses Metal's
+[recommendedMaxWorkingSetSize](https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize)
+as a model-sizing budget, and `vm_stat` free plus inactive pages as an
+estimate of available shared RAM, capped at that budget. Neither number
+is dedicated VRAM, and the process-local Metal `currentAllocatedSize`
+is not total GPU usage. Setup picks a model using the Metal budget, but
+each request checks the current estimated headroom. The full RAM total is
+shown separately. Homerig does not add the model server's reported resident
+model size to the available shared-memory estimate when swapping models.
+
+GPU utilisation, global GPU allocations, GPU temperature and power are
+unknown with this backend (`null` in JSON). Load-based switching is
+disabled rather than interpreting an unavailable reading as 0%. Configure
+game process names or folders as usual and use manual pause when needed.
+If the Metal probe or the RAM estimate is unavailable on a native
+Apple Silicon Mac, setup chooses the smallest preset and normal model
+routing refuses local work until memory headroom can be estimated. A
+failed Metal probe is retried after a short cooldown. No
+sudo, Xcode installation or GPU workload is needed to read these values.
+Older gateway clients expecting numeric GPU usage should be upgraded with
+the gateway. The backend remains marked untested until an end-to-end
+Ollama and gaming report is available.
 
 ## Testing on your hardware
 
@@ -58,4 +83,4 @@ If your setup isn't marked tested, a report helps a lot, whether it works or not
 
 ## Adding a GPU backend
 
-Backends live in [`src/homerig/gpu.py`](../src/homerig/gpu.py). Each one is a function that runs a vendor tool and returns name, total/used/free memory in MiB, load in percent, and temperature and power if the tool reports them. Add it to `BACKENDS` with `tested=False` until someone confirms it on real hardware, and add a test with the tool's real output in `tests/test_gpu.py`. A coding agent can do most of this if you give it the tool's output from your machine.
+Backends live in [`src/homerig/gpu.py`](../src/homerig/gpu.py). Each one is a function that reads hardware telemetry and returns name, total/used/free memory in MiB, load in percent, and temperature and power if available. Apple returns its Metal budget and estimated available shared RAM, with unknown usage/load explicitly null. Add it to `BACKENDS` with `tested=False` until someone confirms it on real hardware, and add a test with the tool's real output in `tests/test_gpu.py`. A coding agent can do most of this if you give it the tool's output from your machine.

@@ -26,6 +26,7 @@ from pathlib import Path
 
 from . import arbiter, files, gpu
 from .config import CONFIG, LOGS
+from .gpu import swap_room
 
 QUOTA_FILE = LOGS / "quota.json"
 
@@ -191,20 +192,20 @@ def ollama_up():
 def gpu_state():
     """Free GPU memory (MiB), GPU load (%) and what our own loaded models hold, or None with no supported GPU."""
     g = gpu.probe()
-    if g is None:
+    if g is None and not gpu.is_apple_silicon():
         return None
-    free, util = g["free"], g["util"]
+    # A missing Apple memory reading must not hide already loaded Ollama models when a game starts or we pause.
     try:
         with urllib.request.urlopen(CONFIG["ollama_url"] + "/api/ps", timeout=2) as r:
             ours = {m["name"]: m.get("size_vram", 0) // 2**20 for m in json.load(r).get("models", [])}
     except OSError:
         ours = {}
-    return {"free": free, "util": util, "ours": ours}
+    return gpu.routing_state(g, ours)
 
 
 def fits(tier, gpu, model=None):
     """Can this tier (or model, in its place) run fully on the GPU right now? Unknown GPU state counts as yes; no
-    model counts as no."""
+    model counts as no. On a known unified-memory Mac, a missing memory estimate counts as no."""
     model = model or CONFIG[tier]["model"]
     if not model:
         return False
@@ -213,12 +214,15 @@ def fits(tier, gpu, model=None):
     resident = gpu["ours"].get(model) or gpu["ours"].get(model + ":latest") or 0
     headroom = CONFIG["gpu"]["headroom_mib"]
     # Swapping models frees whatever the other loaded models hold.
-    available = gpu["free"] + sum(gpu["ours"].values())
+    available = swap_room(gpu)
+    need = CONFIG[tier]["vram_mib"]
+    if gpu.get("unified") and (available is None or gpu["total"] is None or max(need, resident) + headroom > gpu["total"]):
+        return False
     # A resident model only counts while the card has headroom: once a game squeezes VRAM, Windows
     # silently pages "resident" weights to system RAM and Ollama still reports them as on the GPU.
-    if resident >= CONFIG[tier]["vram_mib"] * 0.8 and gpu["free"] >= headroom:
+    if resident >= need * 0.8 and gpu["free"] >= headroom:
         return True
-    return available >= CONFIG[tier]["vram_mib"] + headroom
+    return available >= need + headroom
 
 
 def unload_except(keep, gpu):
@@ -435,36 +439,42 @@ class Engine:
 
     def pick_tier(self):
         """Choose the orchestrator for this turn from current VRAM, or None to go straight to the cloud."""
-        gpu = gpu_state()
-        verdict = arbiter.assess(gpu)
+        g = gpu_state()
+        verdict = arbiter.assess(g)
         # Called between turns, so heavy utilisation belongs to something else (usually a game).
-        busy = verdict["busy"] or (gpu is not None and gpu["util"] >= CONFIG["gpu"]["busy_util_pct"])
+        busy = verdict["busy"] or (g is not None and g["util"] is not None and g["util"] >= CONFIG["gpu"]["busy_util_pct"])
         self.keep_alive = CONFIG["gpu"]["keep_alive_busy"] if busy else CONFIG["gpu"]["keep_alive"]
         cloud_ok = not self.local_only and any(m is None for m in self.quota.status().values())
         if verdict["yield"]:  # gaming_first with a game running, or paused: nothing local this turn
-            unload_except(None, gpu)
+            unload_except(None, g)
             if cloud_ok:
                 return None, f"{verdict['reason']}; sending this turn to a subscription model"
             raise GpuSkipped(f"{verdict['reason']}, so this turn was skipped. Try again later.")
-        if not verdict["busy"] and fits("orchestrator", gpu):
+        if g is not None and g.get("unified") and (g["free"] is None or g["total"] is None):
+            if cloud_ok:
+                return None, "Apple Silicon shared RAM availability unknown; sending this turn to a subscription model"
+            raise GpuSkipped("Apple Silicon shared RAM availability unknown. Try again later.")
+        if not verdict["busy"] and fits("orchestrator", g):
             return "orchestrator", None
-        free = verdict["reason"] if gpu is None else f"{gpu['free'] / 1024:.1f} GB VRAM free"
+        free = verdict["reason"] if g is None else gpu.free_text(g)
         if self.when_busy == "skip":
-            unload_except(None, gpu)
+            unload_except(None, g)
             raise GpuSkipped(f"GPU busy ({free}), so this turn was skipped (gpu.when_busy is 'skip'). Try again later.")
         if self.when_busy == "main":
             return "orchestrator", f"GPU busy ({free}); using the main model anyway, it may be slow"
         if self.when_busy == "cloud" and cloud_ok:
-            unload_except(None, gpu)  # give the game its VRAM back while we're not using it
+            unload_except(None, g)  # give the game its VRAM back while we're not using it
             return None, f"GPU busy ({free}); sending this turn to a subscription model"
         light = CONFIG["orchestrator_light"]["model"]
-        if installed(light) and fits("orchestrator_light", gpu):
-            unload_except(light, gpu)
+        if installed(light) and fits("orchestrator_light", g):
+            unload_except(light, g)
             return "orchestrator_light", f"GPU busy ({free}); using the light model"
-        unload_except(None, gpu)
+        unload_except(None, g)
         if cloud_ok:
             return None, f"GPU busy ({free}); sending straight to a subscription model"
         why = "uncensored mode" if self.local_only else "no subscription available"
+        if g is not None and g.get("unified"):
+            raise GpuSkipped(f"GPU busy ({free}) and {why}; not enough shared RAM for the light model. Try again later.")
         return "orchestrator_light", f"GPU busy ({free}) and {why}; the light model may be slow"
 
     def cloud_direct(self, task, trace):

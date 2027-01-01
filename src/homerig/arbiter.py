@@ -124,8 +124,11 @@ def assess(g):
     # Load counts as someone else's only when no Ollama model is loaded: otherwise it's most likely Ollama itself,
     # serving the chat UI or another client, and treating that as busy would unload the model mid-answer.
     # Games are caught by process instead.
-    if g is not None and not generating.is_set():
-        _load.append(0 if g["ours"] else g["util"])
+    if g is not None:
+        if g["util"] is None:
+            _load.clear()  # no measured utilisation; never insert a fictitious zero sample
+        elif not generating.is_set():
+            _load.append(0 if g["ours"] else g["util"])
     busy = bool(_load) and statistics.median(_load) >= CONFIG["gpu"]["busy_util_pct"]
     if gaming:
         state = "gaming"
@@ -134,8 +137,12 @@ def assess(g):
         state = "busy"
         detail = f"the GPU is busy with something else ({g['util'] if g else '?'}% load)"
     else:
-        state = "unknown" if g is None else ("loaded" if g["ours"] else "idle")
-        return {**out, "state": state, "reason": "no GPU readings; going by running games only" if g is None else None}
+        state = "unknown" if g is None else ("loaded" if g["ours"] else "unknown" if g["util"] is None else "idle")
+        reason = "no GPU readings; going by running games only" if g is None else None
+        if g is not None and g["util"] is None:
+            reason = ("GPU load and shared RAM availability unknown; going by running games"
+                      if g["free"] is None else "GPU load unavailable; going by estimated memory and running games")
+        return {**out, "state": state, "reason": reason}
     out["state"] = state
     if pol == "gaming_first":
         return {**out, "yield": True, "reason": f"{detail}, so homerig is staying off the GPU"}
